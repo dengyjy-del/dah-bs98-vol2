@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Карта ОКН России</title>
+
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+
+    <style>
+      html, body { height: 100%; margin: 0; }
+      #map { height: 100vh; width: 100vw; }
+
+      /* если где-то всё же появится attribution — прячем любые иконки */
+      .leaflet-control-attribution img,
+      .leaflet-control-attribution svg {
+        display: none !important;
+      }
+
+      /* тултип/попап аккуратнее */
+      .leaflet-tooltip {
+        background: rgba(255,255,255,0.92);
+        border: 1px solid rgba(0,0,0,0.12);
+        color: #0b0b0e;
+        border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.12);
+        padding: 8px 10px;
+        font: 13px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      }
+      .leaflet-popup-content-wrapper {
+        border-radius: 14px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.14);
+      }
+      .leaflet-popup-content {
+        margin: 10px 12px;
+        font: 13px/1.35 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+        color: #0b0b0e;
+      }
+      .leaflet-control-zoom a {
+        border-radius: 10px !important;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="map"></div>
+
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+
+    <script>
+      // ---------- CONFIG ----------
+      const GEOJSON_URL = "./okn_russia_subjects_enriched.geojson";
+      const DEFAULT_VIEW = { lat: 61.5, lng: 90.0, zoom: 3 };
+
+      // ---------- MAP INIT ----------
+      const map = L.map("map", {
+        zoomControl: true,
+        attributionControl: false, // полностью убирает нижний правый блок (и значок)
+        preferCanvas: true
+      }).setView([DEFAULT_VIEW.lat, DEFAULT_VIEW.lng], DEFAULT_VIEW.zoom);
+
+      // Подложка: Esri (не OSM)
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 19 }
+      ).addTo(map);
+
+      // ---------- HELPERS ----------
+      function num(v) {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+      }
+
+      function formatInt(n) {
+        try { return new Intl.NumberFormat("ru-RU").format(n); }
+        catch { return String(n); }
+      }
+
+      // Цветовая шкала
+      function colorFor(v, min, max) {
+        // нормируем 0..1
+        const t = (v - min) / Math.max(1, (max - min));
+        // светло-голубой -> насыщенный синий
+        // (простая интерполяция)
+        const c1 = { r: 214, g: 234, b: 255 }; // светлый
+        const c2 = { r: 46,  g: 120, b: 246 }; // насыщенный
+        const r = Math.round(c1.r + (c2.r - c1.r) * t);
+        const g = Math.round(c1.g + (c2.g - c1.g) * t);
+        const b = Math.round(c1.b + (c2.b - c1.b) * t);
+        return `rgb(${r},${g},${b})`;
+      }
+
+      function getName(props) {
+        return (
+          props.name_ru ||
+          props.name ||
+          props.region ||
+          props.SUBJECT ||
+          props.subject ||
+          "Регион"
+        );
+      }
+
+      function getCount(props) {
+        return (
+          num(props.okn_count) ||
+          num(props.count) ||
+          num(props.OKN_COUNT) ||
+          num(props.total) ||
+          0
+        );
+      }
+
+      // ---------- LOAD & RENDER ----------
+      (async function init() {
+        const res = await fetch(GEOJSON_URL, { cache: "no-store" });
+        if (!res.ok) throw new Error("Не удалось загрузить GeoJSON: " + res.status);
+        const data = await res.json();
+
+        // считаем min/max
+        let min = Infinity, max = -Infinity;
+        for (const f of (data.features || [])) {
+          const v = getCount(f.properties || {});
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
+        if (!Number.isFinite(min)) min = 0;
+        if (!Number.isFinite(max)) max = 0;
+
+        const layer = L.geoJSON(data, {
+          style: (feature) => {
+            const v = getCount(feature.properties || {});
+            return {
+              color: "rgba(0,0,0,0.22)",
+              weight: 1,
+              opacity: 1,
+              fillColor: colorFor(v, min, max),
+              fillOpacity: 0.85
+            };
+          },
+          onEachFeature: (feature, l) => {
+            const props = feature.properties || {};
+            const name = getName(props);
+            const count = getCount(props);
+
+            // tooltip on hover
+            l.bindTooltip(
+              `<div style="font-weight:600;margin-bottom:4px">${name}</div>
+               <div>ОКН: <b>${formatInt(count)}</b></div>`,
+              { sticky: true, direction: "auto", opacity: 1 }
+            );
+
+            // popup on click
+            l.on("click", () => {
+              l.bindPopup(
+                `<div style="font-weight:700;font-size:14px;margin-bottom:6px">${name}</div>
+                 <div>Количество ОКН: <b>${formatInt(count)}</b></div>`,
+                { closeButton: true }
+              ).openPopup();
+            });
+
+            // hover highlight
+            l.on("mouseover", () => {
+              l.setStyle({
+                weight: 2,
+                color: "rgba(0,0,0,0.35)",
+                fillOpacity: 0.92
+              });
+              l.bringToFront();
+            });
+            l.on("mouseout", () => {
+              layer.resetStyle(l);
+            });
+          }
+        }).addTo(map);
+
+        // подгоняем вид по границам
+        try {
+          map.fitBounds(layer.getBounds(), { padding: [20, 20] });
+        } catch {}
+      })().catch((e) => {
+        console.error(e);
+        alert("Ошибка загрузки карты. Проверьте наличие okn_russia_subjects_enriched.geojson рядом с index.html");
+      });
+    </script>
+  </body>
+</html>
